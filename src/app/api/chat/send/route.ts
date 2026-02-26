@@ -117,36 +117,38 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Save user message to DB
-    const userMessage = await db.message.create({
-      data: {
-        taskId,
-        role: "user",
-        content: message,
-        metadata: validAttachments.length > 0 ? { hasAttachments: true } : {},
-      },
-    });
+    // Save user message + load history in parallel
+    const [userMessage, recentMessages] = await Promise.all([
+      db.message.create({
+        data: {
+          taskId,
+          role: "user",
+          content: message,
+          metadata: validAttachments.length > 0 ? { hasAttachments: true } : {},
+        },
+      }),
+      db.message.findMany({
+        where: { taskId },
+        orderBy: { createdAt: "desc" },
+        take: MESSAGE_HISTORY_LIMIT,
+        select: { role: true, content: true },
+      }),
+    ]);
 
-    // Create attachment records
+    // Create attachment records after message save (needs userMessage.id)
     if (validAttachments.length > 0) {
-      await db.attachment.createMany({
-        data: validAttachments.map((att) => ({
-          messageId: userMessage.id,
-          fileName: att.fileName,
-          fileType: att.fileType,
-          fileSize: att.fileSize,
-          s3Key: att.s3Key,
-        })),
-      });
+      db.attachment
+        .createMany({
+          data: validAttachments.map((att) => ({
+            messageId: userMessage.id,
+            fileName: att.fileName,
+            fileType: att.fileType,
+            fileSize: att.fileSize,
+            s3Key: att.s3Key,
+          })),
+        })
+        .catch((err) => console.error("Failed to save attachments:", err));
     }
-
-    // Load recent conversation history (capped to avoid token overflow)
-    const recentMessages = await db.message.findMany({
-      where: { taskId },
-      orderBy: { createdAt: "desc" },
-      take: MESSAGE_HISTORY_LIMIT,
-      select: { role: true, content: true },
-    });
 
     // Build the current user message content for OpenRouter
     // For images: multimodal content array; for documents: text extraction
